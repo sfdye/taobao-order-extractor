@@ -2,7 +2,7 @@
 // @name         淘宝订单提取器
 // @name:en      Taobao Order Extractor
 // @namespace    https://github.com/sfdye/taobao-order-extractor
-// @version      1.9.2
+// @version      1.9.3
 // @description  提取最近淘宝订单信息（支持自定义时间范围：1周/2周/1月，可选包含未送达订单），格式化为TSV方便粘贴到腾讯文档/Excel
 // @description:en  Extract recent Taobao orders (customizable range: 1wk/2wk/1mo, optional include undelivered) as TSV for spreadsheet paste
 // @author       sfdye
@@ -716,6 +716,29 @@
     return parseCurrentVersion(cutoffStr);
   }
 
+  // Taobao can discount individual items, so the sum of listed item prices can
+  // exceed the actual paid total (实付款). When they disagree, allocate the paid
+  // total across items proportionally to their listed prices, with the last row
+  // absorbing rounding so rows always sum exactly to the paid total.
+  function splitPaidTotal(items, paidStr) {
+    const total = parseFloat(String(paidStr).replace(/[￥¥]/g, '')) || 0;
+    const listed = items.map(it => parseFloat(it.price) || 0);
+    const listedSum = listed.reduce((a, b) => a + b, 0);
+    if (!(total > 0) || Math.abs(listedSum - total) <= 0.005) {
+      return items.map(it => it.price || '');
+    }
+    let shares;
+    if (listedSum > 0) {
+      shares = listed.map(p => Math.round(p * total / listedSum * 100) / 100);
+    } else {
+      const even = Math.round(total / items.length * 100) / 100;
+      shares = items.map(() => even);
+    }
+    const headSum = shares.slice(0, -1).reduce((a, b) => a + b, 0);
+    shares[shares.length - 1] = Math.round((total - headSum) * 100) / 100;
+    return shares.map(p => p.toFixed(2));
+  }
+
   function formatTSV(orders, logisticsMap) {
     const today = new Date();
     const startDate = new Date(today);
@@ -750,11 +773,11 @@
       const items = order.items;
 
       if (items.length === entries.length && items.length > 1) {
+        const prices = splitPaidTotal(items, order.paid);
         for (let i = 0; i < items.length; i++) {
           seq++;
           const name = simplifyItemName(items[i].name);
-          const price = items[i].price || order.paid.replace(/[￥¥]/g, '');
-          rows.push([seq, name, price, entries[i].company, entries[i].trackingNo, entries[i].status].join('\t'));
+          rows.push([seq, name, prices[i], entries[i].company, entries[i].trackingNo, entries[i].status].join('\t'));
         }
       } else {
         for (const entry of entries) {
