@@ -2,7 +2,7 @@
 // @name         淘宝订单提取器
 // @name:en      Taobao Order Extractor
 // @namespace    https://github.com/sfdye/taobao-order-extractor
-// @version      1.9.3
+// @version      1.9.4
 // @description  提取最近淘宝订单信息（支持自定义时间范围：1周/2周/1月，可选包含未送达订单），格式化为TSV方便粘贴到腾讯文档/Excel
 // @description:en  Extract recent Taobao orders (customizable range: 1wk/2wk/1mo, optional include undelivered) as TSV for spreadsheet paste
 // @author       sfdye
@@ -304,6 +304,9 @@
 
   // --- Mtop API caller via GM_xmlhttpRequest ---
   const APP_KEY = '12574478';
+  // Spacing between per-package detail queries; bursts trip risk control.
+  const PKG_QUERY_GAP_MS = 400;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Token failures return the SUCCESS-less ret codes below and refresh the
   // _m_h5_tk cookie on the failed response. This is common on the first call
   // after page load (before Taobao's JS has seeded the token) or under a burst
@@ -375,6 +378,28 @@
   }
 
   function mtopRequest(api, version, data) {
+    // Preferred path: the page's own lib.mtop client. It signs with the live
+    // session, attaches the anti-bot tokens (x5sec / wua) that Taobao risk
+    // control requires, and transparently handles token refresh — a raw signed
+    // fetch gets flagged (RGV587 captcha punish) and yields empty statuses.
+    if (typeof window !== 'undefined' && window.lib && window.lib.mtop && typeof window.lib.mtop.request === 'function') {
+      return window.lib.mtop.request({
+        api,
+        v: version,
+        data,
+        type: 'get',
+        dataType: 'jsonp',
+        needLogin: true,
+        LoginRequest: true,
+        timeout: 20000,
+        ttid: '#t#ip##_h5_web_default',
+        preventFallback: true,
+        isSec: 0,
+        ecode: 0,
+      }).then(unwrapLibMtop);
+    }
+
+    // Fallback: hand-rolled signed fetch (same-site so cookies attach).
     const dataStr = JSON.stringify(data);
     return mtopRequestOnce(api, version, dataStr, readH5Token()).then((json) => {
       const ret = json && json.ret && json.ret[0] ? json.ret[0] : '';
@@ -385,6 +410,14 @@
       }
       return unwrap(json);
     });
+  }
+
+  // lib.mtop resolves {api, v, ret, data: {container, data: {...}}} — the real
+  // payload is one level deeper. Rejects carry .ret with the error code.
+  function unwrapLibMtop(d) {
+    const ret = d && d.ret && d.ret[0] ? d.ret[0] : '';
+    if (ret.startsWith('SUCCESS')) return d.data;
+    throw new Error(ret || 'unknown error');
   }
 
   // The tracking detail page is the source of truth for delivery. The order
@@ -502,15 +535,19 @@
     }
 
     if (packages.length > 1) {
-      // Multi-package: query each package for its own company + status.
+      // Multi-package: query each package for its own company + status, spaced
+      // out slightly — bursts of parallel mtop calls trip risk control (RGV587).
       // Recipient comes from each package detail (the list response has no
       // popupBodyAdress for multi-package orders, so it would be '').
-      return await Promise.all(packages.map(async (pkg) => {
+      const results = [];
+      for (const pkg of packages) {
         const detail = await fetchPackageDetail(orderId, pkg.logisticsOrderId, pkg.mailNo);
         const isSimple = simpleResult && pkg.mailNo === simpleResult.trackingNo;
         const company = detail.company || (isSimple ? simpleResult.company : '');
-        return { company, trackingNo: pkg.mailNo, status: detail.status, recipient: detail.recipient };
-      }));
+        results.push({ company, trackingNo: pkg.mailNo, status: detail.status, recipient: detail.recipient });
+        await sleep(PKG_QUERY_GAP_MS);
+      }
+      return results;
     }
 
     // Single package: status + company + tracking come from this payload.
