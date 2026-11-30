@@ -2,7 +2,7 @@
 // @name         淘宝订单提取器
 // @name:en      Taobao Order Extractor
 // @namespace    https://github.com/sfdye/taobao-order-extractor
-// @version      1.9.4
+// @version      1.9.5
 // @description  提取最近淘宝订单信息（支持自定义时间范围：1周/2周/1月，可选包含未送达订单），格式化为TSV方便粘贴到腾讯文档/Excel
 // @description:en  Extract recent Taobao orders (customizable range: 1wk/2wk/1mo, optional include undelivered) as TSV for spreadsheet paste
 // @author       sfdye
@@ -14,6 +14,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        unsafeWindow
 // @connect      h5api.m.taobao.com
 // ==/UserScript==
 
@@ -377,13 +378,18 @@
     throw new Error(ret || 'unknown error');
   }
 
+  // Page globals (lib.mtop) are only visible through unsafeWindow when the
+  // manager sandboxes us (@grant GM_* does); in page context unsafeWindow is
+  // undefined and window itself is the page's window.
+  const pageWindow = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+
   function mtopRequest(api, version, data) {
     // Preferred path: the page's own lib.mtop client. It signs with the live
     // session, attaches the anti-bot tokens (x5sec / wua) that Taobao risk
     // control requires, and transparently handles token refresh — a raw signed
     // fetch gets flagged (RGV587 captcha punish) and yields empty statuses.
-    if (typeof window !== 'undefined' && window.lib && window.lib.mtop && typeof window.lib.mtop.request === 'function') {
-      return window.lib.mtop.request({
+    if (pageWindow && pageWindow.lib && pageWindow.lib.mtop && typeof pageWindow.lib.mtop.request === 'function') {
+      return pageWindow.lib.mtop.request({
         api,
         v: version,
         data,
